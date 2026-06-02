@@ -1,0 +1,432 @@
+from pathlib import Path
+from fnmatch import fnmatch
+
+from PyQt5.QtWidgets import (
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
+    QTabWidget, QLineEdit, QTextEdit, QPushButton, QLabel,
+    QTreeWidget, QTreeWidgetItem, QListWidget, QListWidgetItem,
+    QPlainTextEdit, QFileDialog, QGroupBox, QComboBox, QStatusBar,
+)
+from PyQt5.QtCore import Qt, QUrl
+from PyQt5.QtGui import QDesktopServices
+
+from builder import ProjectConfig, BuildWorker
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.config = ProjectConfig()
+        self._builder = None
+        self._build_ui()
+        self._connect_ui()
+
+    def _build_ui(self):
+        self.setWindowTitle("py2deb - Python to .deb Packager")
+        self.setMinimumSize(900, 680)
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(12, 12, 12, 12)
+
+        # ── Top bar ──
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("Project:"))
+        self.project_path = QLineEdit()
+        self.project_path.setReadOnly(True)
+        self.project_path.setPlaceholderText("Select Python project directory...")
+        bar.addWidget(self.project_path)
+        self.browse_btn = QPushButton("Browse")
+        self.save_btn = QPushButton("Save Config")
+        self.save_btn.setEnabled(False)
+        bar.addWidget(self.browse_btn)
+        bar.addWidget(self.save_btn)
+        layout.addLayout(bar)
+
+        # ── Tabs ──
+        self.tabs = QTabWidget()
+        self._build_config_tab()
+        self._build_files_tab()
+        self._build_deps_tab()
+        self._build_build_tab()
+        layout.addWidget(self.tabs, stretch=1)
+
+        self.status = QStatusBar()
+        self.setStatusBar(self.status)
+        self.status.showMessage("Ready")
+
+    def _build_config_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        g1 = QGroupBox("Package Information")
+        f = QFormLayout(g1)
+        self.pkg_name = QLineEdit(); self.pkg_name.setPlaceholderText("e.g. myapp")
+        self.version = QLineEdit(); self.version.setPlaceholderText("e.g. 1.0.0")
+        self.maintainer = QLineEdit(); self.maintainer.setPlaceholderText("e.g. Name <email>")
+        self.description = QTextEdit(); self.description.setPlaceholderText("Short description")
+        self.description.setMaximumHeight(80)
+        f.addRow("Package Name:", self.pkg_name)
+        f.addRow("Version:", self.version)
+        f.addRow("Maintainer:", self.maintainer)
+        f.addRow("Description:", self.description)
+        layout.addWidget(g1)
+
+        g2 = QGroupBox("Project Files")
+        f2 = QFormLayout(g2)
+
+        crow = QWidget(); cbox = QHBoxLayout(crow); cbox.setContentsMargins(0,0,0,0)
+        self.command_name = QLineEdit()
+        self.command_name.setPlaceholderText("e.g. myapp (defaults to package name)")
+        cbox.addWidget(self.command_name)
+        f2.addRow("Terminal Command:", crow)
+
+        erow = QWidget(); ebox = QHBoxLayout(erow); ebox.setContentsMargins(0,0,0,0)
+        self.entrypoint = QLineEdit(); self.entrypoint.setPlaceholderText("main.py")
+        self.entry_browse = QPushButton("Browse")
+        ebox.addWidget(self.entrypoint); ebox.addWidget(self.entry_browse)
+        f2.addRow("Entry Point:", erow)
+
+        irow = QWidget(); ibox = QHBoxLayout(irow); ibox.setContentsMargins(0,0,0,0)
+        self.icon_path = QLineEdit(); self.icon_path.setPlaceholderText("Optional: icon.png (256x256)")
+        self.icon_browse = QPushButton("Browse")
+        self.icon_system = QPushButton("System Icons")
+        ibox.addWidget(self.icon_path); ibox.addWidget(self.icon_browse); ibox.addWidget(self.icon_system)
+        f2.addRow("Icon:", irow)
+        layout.addWidget(g2)
+        layout.addStretch()
+        self.tabs.addTab(tab, "Config")
+
+    def _build_files_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        g = QGroupBox("Target Directory")
+        gl = QVBoxLayout(g)
+        self.target_combo = QComboBox()
+        self.target_combo.addItems(["opt", "usr/local", "usr/lib"])
+        self.target_combo.setEditable(True)
+        self.target_combo.setCurrentText("opt")
+        gl.addWidget(QLabel("Base install directory on target system:"))
+        gl.addWidget(self.target_combo)
+        layout.addWidget(g)
+
+        g2 = QGroupBox("Ignore Patterns")
+        igl = QVBoxLayout(g2)
+        self.ignore_list = QListWidget()
+        for p in ProjectConfig().ignore_patterns:
+            QListWidgetItem(p, self.ignore_list)
+        igl.addWidget(self.ignore_list)
+        rw = QHBoxLayout()
+        self.ignore_input = QLineEdit(); self.ignore_input.setPlaceholderText("e.g. *.pyc")
+        self.add_ignore_btn = QPushButton("Add")
+        self.remove_ignore_btn = QPushButton("Remove")
+        rw.addWidget(self.ignore_input)
+        rw.addWidget(self.add_ignore_btn)
+        rw.addWidget(self.remove_ignore_btn)
+        igl.addLayout(rw)
+        layout.addWidget(g2)
+
+        g3 = QGroupBox("File Preview")
+        pl = QVBoxLayout(g3)
+        self.file_tree = QTreeWidget()
+        self.file_tree.setHeaderLabel("Project Files")
+        self.file_tree.setMinimumHeight(150)
+        self.refresh_btn = QPushButton("Refresh Preview")
+        pl.addWidget(self.file_tree)
+        pl.addWidget(self.refresh_btn)
+        layout.addWidget(g3, stretch=1)
+        self.tabs.addTab(tab, "Files")
+
+    def _build_deps_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        g1 = QGroupBox("requirements.txt — Pip Dependencies")
+        g1l = QVBoxLayout(g1)
+
+        h1 = QHBoxLayout()
+        h1.addWidget(QLabel("Installed inside virtualenv via pip:"))
+        h1.addStretch()
+        self.req_edit_btn = QPushButton("Edit")
+        h1.addWidget(self.req_edit_btn)
+        g1l.addLayout(h1)
+
+        self.req_view = QTextEdit()
+        self.req_view.setReadOnly(True)
+        self.req_view.setMaximumHeight(120)
+        self.req_view.setStyleSheet("font-family: monospace; font-size: 12px;")
+        g1l.addWidget(self.req_view)
+
+        self.req_warning = QLabel()
+        self.req_warning.setStyleSheet("color: #c0392b; font-weight: bold;")
+        g1l.addWidget(self.req_warning)
+
+        req_note = QLabel(
+            "Mỗi dòng là một pip package, ví dụ: requests, flask, yt-dlp, python-mpv.\n"
+            "Các package này sẽ được cài vào virtualenv của app khi cài .deb."
+        )
+        req_note.setWordWrap(True)
+        req_note.setStyleSheet("color: #666; font-size: 11px;")
+        g1l.addWidget(req_note)
+
+        layout.addWidget(g1)
+
+        g2 = QGroupBox("dependencies.txt — System (apt) Dependencies")
+        g2l = QVBoxLayout(g2)
+
+        h2 = QHBoxLayout()
+        h2.addWidget(QLabel("Installed via apt (goes into Depends: field):"))
+        h2.addStretch()
+        self.deps_edit_btn = QPushButton("Edit")
+        h2.addWidget(self.deps_edit_btn)
+        g2l.addLayout(h2)
+
+        self.deps_view = QTextEdit()
+        self.deps_view.setReadOnly(True)
+        self.deps_view.setMaximumHeight(120)
+        self.deps_view.setStyleSheet("font-family: monospace; font-size: 12px;")
+        g2l.addWidget(self.deps_view)
+
+        self.deps_warning = QLabel()
+        self.deps_warning.setStyleSheet("color: #c0392b; font-weight: bold;")
+        g2l.addWidget(self.deps_warning)
+
+        deps_note = QLabel(
+            "Mỗi dòng là một apt package, ví dụ: python3-gi, ffmpeg, libmpv-dev.\n"
+            "Các package này được ghi vào Depends trong DEBIAN/control. "
+            "Trình quản lý gói sẽ tự xử lý khi cài .deb."
+        )
+        deps_note.setWordWrap(True)
+        deps_note.setStyleSheet("color: #666; font-size: 11px;")
+        g2l.addWidget(deps_note)
+
+        layout.addWidget(g2)
+        layout.addStretch()
+        self.tabs.addTab(tab, "Dependencies")
+
+    def _build_build_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+
+        g = QGroupBox("Build Log")
+        gl = QVBoxLayout(g)
+        self.log_output = QPlainTextEdit()
+        self.log_output.setReadOnly(True)
+        self.log_output.setStyleSheet(
+            "font-family: 'JetBrains Mono', 'Consolas', 'Courier New', monospace;"
+            " font-size: 12px; background-color: #1e1e1e; color: #d4d4d4;"
+        )
+        gl.addWidget(self.log_output, stretch=1)
+        layout.addWidget(g, stretch=1)
+
+        bw = QHBoxLayout()
+        self.build_btn = QPushButton("Build .deb Package")
+        self.build_btn.setStyleSheet("font-weight: bold; padding: 10px 24px; font-size: 14px;")
+        self.cancel_btn = QPushButton("Cancel"); self.cancel_btn.setEnabled(False)
+        self.clear_btn = QPushButton("Clear Log")
+        bw.addWidget(self.build_btn); bw.addWidget(self.cancel_btn); bw.addWidget(self.clear_btn)
+        bw.addStretch()
+        layout.addLayout(bw)
+        self.tabs.addTab(tab, "Build")
+
+    def _connect_ui(self):
+        self.browse_btn.clicked.connect(self._on_browse)
+        self.save_btn.clicked.connect(self._on_save)
+        self.entry_browse.clicked.connect(self._on_browse_entry)
+        self.icon_browse.clicked.connect(self._on_browse_icon)
+        self.icon_system.clicked.connect(self._on_browse_system_icon)
+        self.add_ignore_btn.clicked.connect(self._on_add_ignore)
+        self.remove_ignore_btn.clicked.connect(self._on_remove_ignore)
+        self.refresh_btn.clicked.connect(self._refresh_tree)
+        self.req_edit_btn.clicked.connect(lambda: self._open_file("requirements.txt"))
+        self.deps_edit_btn.clicked.connect(lambda: self._open_file("dependencies.txt"))
+        self.build_btn.clicked.connect(self._on_build)
+        self.cancel_btn.clicked.connect(self._on_cancel)
+        self.clear_btn.clicked.connect(self.log_output.clear)
+
+    # ── Handlers ──
+
+    def _on_browse(self):
+        d = QFileDialog.getExistingDirectory(self, "Select Python Project")
+        if d:
+            self._load_project(d)
+
+    def _load_project(self, directory):
+        self.project_path.setText(directory)
+        try:
+            self.config = ProjectConfig.load(directory)
+        except Exception as e:
+            self.config = ProjectConfig()
+            self.status.showMessage(f"Error loading config: {e}")
+        self._populate_ui()
+
+    def _populate_ui(self):
+        c = self.config
+        self.pkg_name.setText(c.package_name)
+        self.command_name.setText(c.command_name)
+        self.version.setText(c.version)
+        self.maintainer.setText(c.maintainer)
+        self.description.setPlainText(c.description)
+        self.entrypoint.setText(c.entrypoint)
+        self.icon_path.setText(c.icon)
+        self.target_combo.setCurrentText(c.target_base)
+        self.ignore_list.clear()
+        for p in c.ignore_patterns:
+            QListWidgetItem(p, self.ignore_list)
+        self.save_btn.setEnabled(bool(c.project_dir))
+        self._refresh_tree()
+        self._load_dep_files()
+        self.status.showMessage(f"Loaded: {c.project_dir}")
+
+    def _on_save(self):
+        self._sync_config()
+        self.config.save()
+        self.status.showMessage("Config saved.")
+
+    def _sync_config(self):
+        self.config.package_name = self.pkg_name.text().strip()
+        self.config.command_name = self.command_name.text().strip()
+        self.config.version = self.version.text().strip()
+        self.config.maintainer = self.maintainer.text().strip()
+        self.config.description = self.description.toPlainText().strip()
+        self.config.entrypoint = self.entrypoint.text().strip()
+        self.config.icon = self.icon_path.text().strip()
+        self.config.target_base = self.target_combo.currentText().strip()
+        self.config.ignore_patterns = [self.ignore_list.item(i).text() for i in range(self.ignore_list.count())]
+
+    def _on_browse_entry(self):
+        if not self.project_path.text():
+            return
+        f, _ = QFileDialog.getOpenFileName(self, "Select Entry Point", self.project_path.text(), "Python Files (*.py)")
+        if f:
+            self.entrypoint.setText(str(Path(f).relative_to(Path(self.project_path.text()))))
+
+    def _on_browse_icon(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Select Icon", "", "Images (*.png *.svg *.ico)")
+        if f:
+            self.icon_path.setText(f)
+
+    def _on_browse_system_icon(self):
+        icons_dir = "/usr/share/icons"
+        if Path(icons_dir).is_dir():
+            f, _ = QFileDialog.getOpenFileName(
+                self, "Select System Icon", icons_dir,
+                "Images (*.png *.svg *.xpm);;All Files (*)"
+            )
+            if f:
+                self.icon_path.setText(f)
+
+    def _load_dep_files(self):
+        base = Path(self.project_path.text()) if self.project_path.text() else None
+        if not base or not base.is_dir():
+            return
+
+        for name in ("requirements.txt", "dependencies.txt"):
+            f = base / name
+            if not f.exists():
+                f.write_text("")
+
+        req = (base / "requirements.txt").read_text()
+        self.req_view.setPlainText(req)
+        if req.strip():
+            self.req_warning.clear()
+        else:
+            self.req_warning.setText("⚠ requirements.txt đang trống — app sẽ không có pip dependencies nào được cài!")
+
+        deps = (base / "dependencies.txt").read_text()
+        self.deps_view.setPlainText(deps)
+        if deps.strip():
+            self.deps_warning.clear()
+        else:
+            self.deps_warning.setText("⚠ dependencies.txt đang trống — sẽ không có apt package nào được thêm vào Depends!")
+
+    def _open_file(self, filename):
+        f = Path(self.project_path.text()) / filename
+        if f.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
+
+    def _on_add_ignore(self):
+        t = self.ignore_input.text().strip()
+        if t:
+            QListWidgetItem(t, self.ignore_list)
+            self.ignore_input.clear()
+            self._refresh_tree()
+
+    def _on_remove_ignore(self):
+        for item in self.ignore_list.selectedItems():
+            self.ignore_list.takeItem(self.ignore_list.row(item))
+        self._refresh_tree()
+
+    def _refresh_tree(self):
+        self.file_tree.clear()
+        d = self.project_path.text()
+        if not d:
+            return
+        patterns = [self.ignore_list.item(i).text() for i in range(self.ignore_list.count())]
+        self._populate(self.file_tree, Path(d), d, patterns)
+        self.file_tree.expandAll()
+
+    def _populate(self, parent, path, base_dir, patterns):
+        try:
+            items = sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except PermissionError:
+            return
+        for p in items:
+            rel = str(p.relative_to(base_dir))
+            ignored = any(fnmatch(rel, pat) or fnmatch(rel, f"*/{pat}") or fnmatch(rel, f"{pat}/*") for pat in patterns)
+            item = QTreeWidgetItem(parent)
+            item.setText(0, p.name)
+            item.setToolTip(0, rel)
+            if ignored:
+                item.setForeground(0, Qt.gray)
+            if p.is_dir():
+                self._populate(item, p, base_dir, patterns)
+
+    def _reload_dep_files(self):
+        self._load_dep_files()
+
+    def _on_build(self):
+        self._sync_config()
+        self._load_dep_files()
+        if not self.config.project_dir:
+            self.log_output.appendPlainText("ERROR: No project selected")
+            return
+        if not self.config.entrypoint:
+            self.log_output.appendPlainText("ERROR: No entry point")
+            return
+        self.log_output.clear()
+        req_file = Path(self.project_path.text()) / "requirements.txt"
+        if not req_file.exists() or not req_file.read_text().strip():
+            self.log_output.appendPlainText("WARNING: requirements.txt is empty — no pip packages will be installed!\n")
+        self.build_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.status.showMessage("Building...")
+        self._builder = BuildWorker(self.config)
+        self._builder.progress.connect(self.log_output.appendPlainText)
+        self._builder.finished.connect(self._on_build_done)
+        self._builder.error.connect(self._on_build_error)
+        self._builder.start()
+
+    def _on_cancel(self):
+        if self._builder and self._builder.isRunning():
+            self._builder.terminate()
+            self._builder.wait()
+        self.build_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        self.log_output.appendPlainText("Cancelled.")
+
+    def _on_build_done(self, path):
+        self.build_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        self.config.save()
+        self.log_output.appendPlainText(f"\nDone: {path}")
+        self.log_output.appendPlainText("Config saved to py2deb.json — next time just open project and rebuild.")
+        self.status.showMessage("Build complete — config saved")
+
+    def _on_build_error(self, msg):
+        self.build_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        self.log_output.appendPlainText(f"\nERROR: {msg}")
+        self.status.showMessage("Build failed")
