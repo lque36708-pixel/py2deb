@@ -31,7 +31,7 @@ class ProjectConfig:
 
     def __post_init__(self):
         if self.ignore_patterns is None:
-            self.ignore_patterns = ["__pycache__", "*.pyc", ".git", ".venv", "venv"]
+            self.ignore_patterns = [".*", "__pycache__", "*.pyc", ".git", ".venv", "venv"]
 
     def save(self, directory=None):
         d = directory or self.project_dir
@@ -158,7 +158,7 @@ class BuildWorker(QThread):
             f"Section: utils\nPriority: optional\nArchitecture: all\n"
             f"Depends: {depends}\n"
             f"Maintainer: {cfg.maintainer or 'Unknown'}\n"
-            f"Description: {cfg.description or 'Python app'}\n"
+            f"Description: {(cfg.description or 'Python app').replace(chr(10), chr(10) + ' ')}\n"
         )
 
         self.progress.emit("Generating postinst script...")
@@ -207,7 +207,7 @@ class BuildWorker(QThread):
         desktop_content = (
             "[Desktop Entry]\n"
             f"Name={cfg.package_name or app_name}\n"
-            f"Comment={(cfg.description or app_name).split(chr(10))[0]}\n"
+            f"Comment={(cfg.description or cfg.package_name or app_name).split(chr(10))[0]}\n"
             f"Exec=/usr/bin/{cmd_name}\n"
             "Terminal=false\nType=Application\nCategories=Utility;\n"
         )

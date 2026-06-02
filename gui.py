@@ -7,12 +7,189 @@ from PyQt5.QtWidgets import (
     QTabWidget, QLineEdit, QTextEdit, QPushButton, QLabel,
     QTreeWidget, QTreeWidgetItem, QListWidget, QListWidgetItem,
     QPlainTextEdit, QFileDialog, QGroupBox, QComboBox, QStatusBar,
-    QMenu, QMessageBox,
+    QMenu, QMessageBox, QDialog,
 )
 from PyQt5.QtCore import Qt, QUrl
 from PyQt5.QtGui import QDesktopServices
 
 from builder import ProjectConfig, BuildWorker
+
+
+class FileManagerDialog(QDialog):
+    def __init__(self, project_dir, ignore_patterns, parent=None):
+        super().__init__(parent)
+        self.project_dir = project_dir
+        self._ignore_patterns = list(ignore_patterns)
+        self.setWindowTitle("File Manager")
+        self.setMinimumSize(700, 500)
+        self.resize(800, 600)
+        self._build_ui()
+        self._populate_ignore_list()
+        self._refresh_tree()
+        self.file_tree.expandToDepth(0)
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+
+        g1 = QGroupBox("Ignore Patterns")
+        g1l = QVBoxLayout(g1)
+        self.ignore_list = QListWidget()
+        g1l.addWidget(self.ignore_list)
+        rw = QHBoxLayout()
+        self.ignore_input = QLineEdit()
+        self.ignore_input.setPlaceholderText("e.g. *.pyc")
+        self.add_ignore_btn = QPushButton("Add")
+        self.remove_ignore_btn = QPushButton("Remove")
+        rw.addWidget(self.ignore_input)
+        rw.addWidget(self.add_ignore_btn)
+        rw.addWidget(self.remove_ignore_btn)
+        g1l.addLayout(rw)
+        layout.addWidget(g1)
+
+        g2 = QGroupBox("File Preview")
+        g2l = QVBoxLayout(g2)
+        self.file_tree = QTreeWidget()
+        self.file_tree.setHeaderLabel("Project Files")
+        self.file_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.file_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
+        self.refresh_btn = QPushButton("Refresh Preview")
+        g2l.addWidget(self.file_tree, stretch=1)
+        g2l.addWidget(self.refresh_btn)
+        layout.addWidget(g2, stretch=1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
+
+        self.add_ignore_btn.clicked.connect(self._on_add_ignore)
+        self.remove_ignore_btn.clicked.connect(self._on_remove_ignore)
+        self.refresh_btn.clicked.connect(self._refresh_tree)
+
+    def _populate_ignore_list(self):
+        self.ignore_list.clear()
+        for p in self._ignore_patterns:
+            QListWidgetItem(p, self.ignore_list)
+
+    def _on_add_ignore(self):
+        t = self.ignore_input.text().strip()
+        if t:
+            QListWidgetItem(t, self.ignore_list)
+            self.ignore_input.clear()
+            self._sync_patterns()
+            self._refresh_tree()
+
+    def _on_remove_ignore(self):
+        for item in self.ignore_list.selectedItems():
+            self.ignore_list.takeItem(self.ignore_list.row(item))
+        self._sync_patterns()
+        self._refresh_tree()
+
+    def _sync_patterns(self):
+        self._ignore_patterns = [self.ignore_list.item(i).text() for i in range(self.ignore_list.count())]
+
+    def get_ignore_patterns(self):
+        return list(self._ignore_patterns)
+
+    def _expanded_paths(self, parent=None):
+        paths = set()
+        w = parent or self.file_tree
+        n = w.topLevelItemCount() if parent is None else w.childCount()
+        get = w.topLevelItem if parent is None else w.child
+        for i in range(n):
+            item = get(i)
+            if item.isExpanded():
+                rel = item.data(0, Qt.ItemDataRole.UserRole) or ""
+                paths.add(rel)
+            paths |= self._expanded_paths(item)
+        return paths
+
+    def _restore_expanded(self, paths, parent=None):
+        w = parent or self.file_tree
+        n = w.topLevelItemCount() if parent is None else w.childCount()
+        get = w.topLevelItem if parent is None else w.child
+        for i in range(n):
+            item = get(i)
+            rel = item.data(0, Qt.ItemDataRole.UserRole) or ""
+            if rel in paths:
+                item.setExpanded(True)
+            self._restore_expanded(paths, item)
+
+    def _refresh_tree(self):
+        expanded = self._expanded_paths()
+        self.file_tree.clear()
+        if not self.project_dir:
+            return
+        self._populate(self.file_tree, Path(self.project_dir), self.project_dir, self._ignore_patterns)
+        self._restore_expanded(expanded)
+
+    def _populate(self, parent, path, base_dir, patterns):
+        try:
+            items = sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except PermissionError:
+            return
+        for p in items:
+            rel = str(p.relative_to(base_dir))
+            parts = rel.replace("\\", "/").split("/")
+            ignored = any(
+                fnmatch(rel, pat) or
+                any(fnmatch(part, pat) for part in parts)
+                for pat in patterns
+            )
+            item = QTreeWidgetItem(parent)
+            item.setText(0, p.name)
+            item.setData(0, Qt.ItemDataRole.UserRole, rel)
+            item.setToolTip(0, rel)
+            if ignored:
+                item.setForeground(0, Qt.gray)
+            try:
+                is_dir = p.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
+                self._populate(item, p, base_dir, patterns)
+
+    def _on_tree_context_menu(self, pos):
+        item = self.file_tree.itemAt(pos)
+        if not item:
+            return
+        rel = item.data(0, Qt.ItemDataRole.UserRole)
+        if not rel:
+            return
+
+        menu = QMenu()
+        full_path = Path(self.project_dir, rel)
+
+        ignore_this = menu.addAction(f"Ignore \"{item.text(0)}\"")
+        ignore_all = None
+        if full_path.is_dir():
+            ignore_all = menu.addAction(f"Ignore all \"{item.text(0)}\" folders")
+        else:
+            ext = full_path.suffix
+            if ext:
+                ignore_all = menu.addAction(f"Ignore all *{ext} files")
+            else:
+                ignore_all = menu.addAction(f"Ignore all \"{item.text(0)}\" files")
+
+        action = menu.exec(self.file_tree.viewport().mapToGlobal(pos))
+
+        if action == ignore_this:
+            if full_path.is_dir():
+                QListWidgetItem(item.text(0), self.ignore_list)
+            else:
+                QListWidgetItem(rel, self.ignore_list)
+            self._sync_patterns()
+            self._refresh_tree()
+        elif action == ignore_all:
+            if full_path.is_dir():
+                QListWidgetItem(item.text(0), self.ignore_list)
+            else:
+                ext = full_path.suffix
+                QListWidgetItem(f"*{ext}" if ext else item.text(0), self.ignore_list)
+            self._sync_patterns()
+            self._refresh_tree()
 
 
 class MainWindow(QMainWindow):
@@ -113,33 +290,10 @@ class MainWindow(QMainWindow):
         gl.addWidget(self.target_combo)
         layout.addWidget(g)
 
-        g2 = QGroupBox("Ignore Patterns")
-        igl = QVBoxLayout(g2)
-        self.ignore_list = QListWidget()
-        for p in ProjectConfig().ignore_patterns:
-            QListWidgetItem(p, self.ignore_list)
-        igl.addWidget(self.ignore_list)
-        rw = QHBoxLayout()
-        self.ignore_input = QLineEdit(); self.ignore_input.setPlaceholderText("e.g. *.pyc")
-        self.add_ignore_btn = QPushButton("Add")
-        self.remove_ignore_btn = QPushButton("Remove")
-        rw.addWidget(self.ignore_input)
-        rw.addWidget(self.add_ignore_btn)
-        rw.addWidget(self.remove_ignore_btn)
-        igl.addLayout(rw)
-        layout.addWidget(g2)
-
-        g3 = QGroupBox("File Preview")
-        pl = QVBoxLayout(g3)
-        self.file_tree = QTreeWidget()
-        self.file_tree.setHeaderLabel("Project Files")
-        self.file_tree.setMinimumHeight(150)
-        self.file_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.file_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
-        self.refresh_btn = QPushButton("Refresh Preview")
-        pl.addWidget(self.file_tree)
-        pl.addWidget(self.refresh_btn)
-        layout.addWidget(g3, stretch=1)
+        self.fm_btn = QPushButton("Open File Manager")
+        self.fm_btn.setMinimumHeight(40)
+        layout.addWidget(self.fm_btn)
+        layout.addStretch()
         self.tabs.addTab(tab, "Files")
 
     def _build_deps_tab(self):
@@ -246,9 +400,7 @@ class MainWindow(QMainWindow):
         self.entry_browse.clicked.connect(self._on_browse_entry)
         self.icon_browse.clicked.connect(self._on_browse_icon)
         self.icon_system.clicked.connect(self._on_browse_system_icon)
-        self.add_ignore_btn.clicked.connect(self._on_add_ignore)
-        self.remove_ignore_btn.clicked.connect(self._on_remove_ignore)
-        self.refresh_btn.clicked.connect(self._refresh_tree)
+        self.fm_btn.clicked.connect(self._open_file_manager)
         self.req_edit_btn.clicked.connect(lambda: self._open_file("requirements.txt"))
         self.deps_edit_btn.clicked.connect(lambda: self._open_file("dependencies.txt"))
         self.refresh_deps_btn.clicked.connect(self._load_dep_files)
@@ -283,11 +435,7 @@ class MainWindow(QMainWindow):
         self.entrypoint.setText(c.entrypoint)
         self.icon_path.setText(c.icon)
         self.target_combo.setCurrentText(c.target_base)
-        self.ignore_list.clear()
-        for p in c.ignore_patterns:
-            QListWidgetItem(p, self.ignore_list)
         self.save_btn.setEnabled(bool(c.project_dir))
-        self._refresh_tree()
         self._load_dep_files()
         self.status.showMessage(f"Loaded: {c.project_dir}")
 
@@ -305,14 +453,18 @@ class MainWindow(QMainWindow):
         self.config.entrypoint = self.entrypoint.text().strip()
         self.config.icon = self.icon_path.text().strip()
         self.config.target_base = self.target_combo.currentText().strip().lstrip("/")
-        self.config.ignore_patterns = [self.ignore_list.item(i).text() for i in range(self.ignore_list.count())]
 
     def _on_browse_entry(self):
         if not self.project_path.text():
             return
         f, _ = QFileDialog.getOpenFileName(self, "Select Entry Point", self.project_path.text(), "Python Files (*.py)")
         if f:
-            self.entrypoint.setText(str(Path(f).relative_to(Path(self.project_path.text()))))
+            try:
+                rel = str(Path(f).relative_to(Path(self.project_path.text())))
+            except ValueError:
+                self.log_output.appendPlainText("ERROR: Entry point must be inside the project directory")
+                return
+            self.entrypoint.setText(rel)
 
     def _on_browse_icon(self):
         f, _ = QFileDialog.getOpenFileName(self, "Select Icon", "", "Images (*.png *.svg *.ico)")
@@ -355,93 +507,14 @@ class MainWindow(QMainWindow):
         if f.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
 
-    def _on_add_ignore(self):
-        t = self.ignore_input.text().strip()
-        if t:
-            QListWidgetItem(t, self.ignore_list)
-            self.ignore_input.clear()
-            self._refresh_tree()
-
-    def _on_remove_ignore(self):
-        for item in self.ignore_list.selectedItems():
-            self.ignore_list.takeItem(self.ignore_list.row(item))
-        self._refresh_tree()
-
-    def _refresh_tree(self):
-        self.file_tree.clear()
-        d = self.project_path.text()
-        if not d:
-            return
-        patterns = [self.ignore_list.item(i).text() for i in range(self.ignore_list.count())]
-        self._populate(self.file_tree, Path(d), d, patterns)
-        self.file_tree.expandToDepth(0)
-
-    def _populate(self, parent, path, base_dir, patterns):
-        try:
-            items = sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
-        except PermissionError:
-            return
-        for p in items:
-            rel = str(p.relative_to(base_dir))
-            parts = rel.replace("\\", "/").split("/")
-            ignored = any(
-                fnmatch(rel, pat) or
-                any(fnmatch(part, pat) for part in parts)
-                for pat in patterns
-            )
-            item = QTreeWidgetItem(parent)
-            item.setText(0, p.name)
-            item.setData(0, Qt.ItemDataRole.UserRole, rel)
-            item.setToolTip(0, rel)
-            if ignored:
-                item.setForeground(0, Qt.gray)
-            try:
-                is_dir = p.is_dir()
-            except OSError:
-                is_dir = False
-            if is_dir:
-                self._populate(item, p, base_dir, patterns)
-
-    def _on_tree_context_menu(self, pos):
-        item = self.file_tree.itemAt(pos)
-        if not item:
-            return
-        rel = item.data(0, Qt.ItemDataRole.UserRole)
-        if not rel:
-            return
-
-        menu = QMenu()
-        full_path = Path(self.project_path.text(), rel)
-
-        ignore_this = menu.addAction(f"Ignore \"{item.text(0)}\"")
-        ignore_all: QMenu = None
-        if full_path.is_dir():
-            ignore_all = menu.addAction(f"Ignore all \"{item.text(0)}\" folders")
-        else:
-            ext = full_path.suffix
-            if ext:
-                ignore_all = menu.addAction(f"Ignore all *{ext} files")
-            else:
-                ignore_all = menu.addAction(f"Ignore all \"{item.text(0)}\" files")
-
-        action = menu.exec(self.file_tree.viewport().mapToGlobal(pos))
-
-        if action == ignore_this:
-            if full_path.is_dir():
-                QListWidgetItem(item.text(0), self.ignore_list)
-            else:
-                QListWidgetItem(rel, self.ignore_list)
-            self._refresh_tree()
-        elif action == ignore_all:
-            if full_path.is_dir():
-                QListWidgetItem(item.text(0), self.ignore_list)
-            else:
-                ext = full_path.suffix
-                QListWidgetItem(f"*{ext}" if ext else item.text(0), self.ignore_list)
-            self._refresh_tree()
-
-    def _reload_dep_files(self):
-        self._load_dep_files()
+    def _open_file_manager(self):
+        dlg = FileManagerDialog(
+            self.project_path.text(),
+            self.config.ignore_patterns,
+            self,
+        )
+        if dlg.exec() == QDialog.Accepted:
+            self.config.ignore_patterns = dlg.get_ignore_patterns()
 
     def _on_build(self):
         self._sync_config()
