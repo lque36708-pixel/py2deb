@@ -9,8 +9,8 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit, QFileDialog, QGroupBox, QComboBox, QStatusBar,
     QMenu, QMessageBox, QDialog,
 )
-from PyQt5.QtCore import Qt, QUrl
-from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtCore import Qt, QUrl, QSize
+from PyQt5.QtGui import QDesktopServices, QIcon
 
 from builder import ProjectConfig, BuildWorker
 
@@ -19,6 +19,7 @@ _LANG = {
         "project": "Project:",
         "browse": "Browse",
         "save_config": "Save Config",
+        "help": "Help",
         "select_project": "Select Python project directory...",
         "package_info": "Package Information",
         "project_files": "Project Files",
@@ -60,7 +61,7 @@ _LANG = {
         "unignore_all_ext": "Unignore all *{} files",
         "ignore_all_name": "Ignore all \"{}\" files",
         "unignore_all_name": "Unignore all \"{}\" files",
-        "ready": "Ready",
+        "ready": "Ready — select a project to begin",
         "loaded": "Loaded: {}",
         "config_saved": "Config saved.",
         "config_error": "Config Load Error",
@@ -98,11 +99,14 @@ _LANG = {
         "files_tab": "Files",
         "build_tab": "Build",
         "project_header": "Project Files",
+        "help_title": "py2deb Help",
+        "search_icons_ph": "Search icons...",
     },
     "vi": {
         "project": "D\u1ef1 \u00e1n:",
         "browse": "Ch\u1ecdn",
         "save_config": "L\u01b0u Config",
+        "help": "Tr\u1ee3 gi\u00fap",
         "select_project": "Ch\u1ecdn th\u01b0 m\u1ee5c Python...",
         "package_info": "Th\u00f4ng tin g\u00f3i",
         "project_files": "T\u1eadp tin d\u1ef1 \u00e1n",
@@ -144,7 +148,7 @@ _LANG = {
         "unignore_all_ext": "B\u1ecf ignore t\u1ea5t c\u1ea3 t\u1eadp *{}",
         "ignore_all_name": "Ignore t\u1ea5t c\u1ea3 t\u1eadp \"{}\"",
         "unignore_all_name": "B\u1ecf ignore t\u1ea5t c\u1ea3 t\u1eadp \"{}\"",
-        "ready": "S\u1eb5n s\u00e0ng",
+        "ready": "S\u1eb5n s\u00e0ng \u2014 ch\u1ecdn d\u1ef1 \u00e1n \u0111\u1ec3 b\u1eaft \u0111\u1ea7u",
         "loaded": "\u0110\u00e3 t\u1ea3i: {}",
         "config_saved": "\u0110\u00e3 l\u01b0u config.",
         "config_error": "L\u1ed7i t\u1ea3i config",
@@ -155,7 +159,7 @@ _LANG = {
         "build_complete": "Build xong \u2014 \u0111\u00e3 l\u01b0u config",
         "cancelled": "\u0110\u00e3 h\u1ee7y.",
         "error": "L\u1ed6I: {}",
-        "warning_req_empty": "C\u1ea2NH B\u00c1O: requirements.txt tr\u1ed1ng \u2014 s\u1ebd kh\u00f4ng c\u00f3 pip package n\u00e0o \u0111\u01b0\u1ee3c c\u00e0i!\n",
+        "warning_req_empty": "C\u1ea3NH B\u00c1O: requirements.txt tr\u1ed1ng \u2014 s\u1ebd kh\u00f4ng c\u00f3 pip package n\u00e0o \u0111\u01b0\u1ee3c c\u00e0i!\n",
         "error_no_project": "Ch\u01b0a ch\u1ecdn d\u1ef1 \u00e1n",
         "error_pkg_empty": "T\u00ean g\u00f3i tr\u1ed1ng",
         "error_entry_empty": "T\u1eadp tin ch\u00ednh tr\u1ed1ng",
@@ -182,7 +186,209 @@ _LANG = {
         "files_tab": "T\u1eadp tin",
         "build_tab": "Build",
         "project_header": "T\u1eadp tin d\u1ef1 \u00e1n",
+        "help_title": "H\u01b0\u1edbng d\u1eabn py2deb",
+        "search_icons_ph": "T\u00ecm icon...",
     },
+    "en_help": """
+py2deb — Python to .deb Packager
+================================================================================
+
+py2deb packages any Python project into a .deb file with a self-contained
+virtualenv and proper application menu integration.
+
+================================================================================
+QUICK START
+================================================================================
+
+  1. Click "Browse" and select your Python project folder.
+  2. Go to the "Config" tab and fill in:
+       - Package Name   (e.g. myapp)
+       - Version        (e.g. 1.0.0)
+       - Maintainer     (e.g. Your Name <email>)
+       - Description    (short description of your app)
+       - Terminal Command  (the command name users will type, e.g. myapp)
+       - Entry Point    (the Python file to run, e.g. main.py)
+       - Icon           (optional, a 256x256 PNG/SVG)
+  3. Go to the "Files" tab to configure:
+       - Target Directory  (where to install — opt is recommended)
+       - Ignore Patterns   (files/folders to skip, e.g. __pycache__)
+       - Browse Files      (preview what will be included)
+  4. Go to the "Dependencies" tab:
+       - Edit requirements.txt    (pip packages for the virtualenv)
+       - Edit dependencies.txt    (apt packages, written into Depends:)
+  5. Go to the "Build" tab and click "Build .deb Package".
+  6. Install the .deb on any Debian/Ubuntu system:
+       sudo dpkg -i yourpackage_1.0.0_all.deb
+       sudo apt-get install -f   # if auto-fix is needed
+
+================================================================================
+HOW IT WORKS
+================================================================================
+
+  - Build process:
+      1. Create a temporary directory with DEBIAN/ and target folder.
+      2. Copy all project files (minus ignored patterns).
+      3. Generate DEBIAN/control from package info.
+      4. Generate DEBIAN/postinst  — creates virtualenv, installs pip deps.
+      5. Generate DEBIAN/prerm     — removes virtualenv on uninstall.
+      6. Create /usr/bin/<command> wrapper script.
+      7. Create .desktop file in /usr/share/applications/.
+      8. Optionally copy icon to /usr/share/icons/.
+      9. Run dpkg-deb --build to produce the .deb.
+
+  - On target installation:
+      - prerm runs FIRST (if upgrading): removes old virtualenv.
+      - postinst runs: creates fresh virtualenv with --system-site-packages,
+        installs pip packages from requirements.txt.
+      - update-desktop-database registers the app in the menu.
+
+  - Virtualenv uses --system-site-packages so system-installed apt packages
+    (like python3-gi for GTK, python3-qtpy, etc.) are visible.
+
+================================================================================
+IMPORTANT NOTES
+================================================================================
+
+  - requirements.txt and dependencies.txt are MANUAL.
+    py2deb does NOT auto-scan your imports.
+    Create/edit these files via the "Edit" button in the Dependencies tab.
+
+  - The .deb is saved in your project folder as:
+        <package-name>_<version>_all.deb
+
+  - If you upgrade the .deb, the old virtualenv is deleted and recreated.
+    All pip packages are re-installed fresh.
+
+  - dpkg-dev is required on the build machine:
+        sudo apt install dpkg-dev
+
+================================================================================
+FILE REFERENCE
+================================================================================
+
+  py2deb.json        — saved project configuration (auto-created on build)
+  requirements.txt   — one pip package per line
+  dependencies.txt   — one apt package per line
+
+================================================================================
+TROUBLESHOOTING
+================================================================================
+
+  "dpkg-deb not found"
+      → Install dpkg-dev:  sudo apt install dpkg-dev
+
+  "ModuleNotFoundError: No module named 'gi'"
+      → gi is PyGObject, an apt package. Add to dependencies.txt:
+            python3-gi
+            gir1.2-gtk-3.0   (depending on your toolkit)
+
+  "Permission denied" when installing .deb
+      → Use sudo:  sudo dpkg -i <file>.deb
+
+  App does not appear in application menu
+      → Run:  sudo update-desktop-database
+      → Or log out and log back in.
+""",
+    "vi_help": """
+py2deb — \u0110\u00f3ng g\u00f3i Python th\u00e0nh .deb
+================================================================================
+
+py2deb \u0111\u00f3ng g\u00f3i b\u1ea5t k\u1ef3 d\u1ef1 \u00e1n Python n\u00e0o th\u00e0nh file .deb
+c\u00f3 virtualenv ri\u00eang v\u00e0 t\u00edch h\u1ee3p v\u00e0o menu \u1ee9ng d\u1ee5ng.
+
+================================================================================
+B\u1eaeT \u0110\u1ea6U NHANH
+================================================================================
+
+  1. B\u1ea5m "Ch\u1ecdn" v\u00e0 ch\u1ecdn th\u01b0 m\u1ee5c d\u1ef1 \u00e1n Python.
+  2. Sang tab "C\u1ea5u h\u00ecnh" v\u00e0 \u0111i\u1ec1n:
+       - T\u00ean g\u00f3i         (vd: myapp)
+       - Phi\u00ean b\u1ea3n       (vd: 1.0.0)
+       - Ng\u01b0\u1eddi duy tr\u00ec    (vd: T\u00ean <email>)
+       - M\u00f4 t\u1ea3           (m\u00f4 t\u1ea3 ng\u1eafn \u1ee9ng d\u1ee5ng)
+       - L\u1ec7nh Terminal    (t\u00ean l\u1ec7nh ng\u01b0\u1eddi d\u00f9ng g\u00f5, vd: myapp)
+       - T\u1eadp tin ch\u00ednh    (file Python ch\u1ea1y ch\u00ednh, vd: main.py)
+       - Bi\u1ec3u t\u01b0\u1ee3ng       (t\u00f9y ch\u1ecdn, PNG/SVG 256x256)
+  3. Sang tab "T\u1eadp tin" \u0111\u1ec3 c\u1ea5u h\u00ecnh:
+       - Th\u01b0 m\u1ee5c \u0111\u00edch      (n\u01a1i c\u00e0i \u0111\u1eb7t \u2014 khuy\u00ean d\u00f9ng opt)
+       - Ignore Patterns   (file/th\u01b0 m\u1ee5c b\u1ecf qua, vd: __pycache__)
+       - Duy\u1ec7t t\u1eadp tin    (xem tr\u01b0\u1edbc nh\u1eefng g\u00ec s\u1ebd \u0111\u01b0\u1ee3c \u0111\u00f3ng g\u00f3i)
+  4. Sang tab "Ph\u1ee5 thu\u1ed9c":
+       - S\u1eeda requirements.txt   (pip package cho virtualenv)
+       - S\u1eeda dependencies.txt   (apt package, ghi v\u00e0o Depends:)
+  5. Sang tab "Build" v\u00e0 b\u1ea5m "Build .deb Package".
+  6. C\u00e0i .deb tr\u00ean m\u00e1y Debian/Ubuntu:
+       sudo dpkg -i ten-goi_1.0.0_all.deb
+       sudo apt-get install -f   (n\u1ebfu c\u1ea7n t\u1ef1 \u0111\u1ed9ng s\u1eeda l\u1ed7i)
+
+================================================================================
+C\u00c1CH HO\u1ea0T \u0110\u1ed8NG
+================================================================================
+
+  - Qu\u00e1 tr\u00ecnh build:
+      1. T\u1ea1o th\u01b0 m\u1ee5c t\u1ea1m ch\u1ee9a DEBIAN/ v\u00e0 th\u01b0 m\u1ee5c \u0111\u00edch.
+      2. Copy t\u1ea5t c\u1ea3 file d\u1ef1 \u00e1n (tr\u1eeb nh\u1eefng m\u1ee5c b\u1ecb ignore).
+      3. T\u1ea1o DEBIAN/control t\u1eeb th\u00f4ng tin g\u00f3i.
+      4. T\u1ea1o DEBIAN/postinst  \u2014 t\u1ea1o virtualenv, c\u00e0i pip deps.
+      5. T\u1ea1o DEBIAN/prerm     \u2014 x\u00f3a virtualenv khi g\u1ee1 c\u00e0i \u0111\u1eb7t.
+      6. T\u1ea1o /usr/bin/<l\u1ec7nh> script wrapper.
+      7. T\u1ea1o file .desktop trong /usr/share/applications/.
+      8. Copy icon v\u00e0o /usr/share/icons/ (n\u1ebfu c\u00f3).
+      9. Ch\u1ea1y dpkg-deb --build \u0111\u1ec3 t\u1ea1o file .deb.
+
+  - Khi c\u00e0i \u0111\u1eb7t tr\u00ean m\u00e1y \u0111\u00edch:
+      - prerm ch\u1ea1y tr\u01b0\u1edbc (n\u1ebfu \u0111ang n\u00e2ng c\u1ea5p): x\u00f3a virtualenv c\u0169.
+      - postinst ch\u1ea1y: t\u1ea1o virtualenv m\u1edbi v\u1edbi --system-site-packages,
+        c\u00e0i pip packages t\u1eeb requirements.txt.
+      - update-desktop-database \u0111\u0103ng k\u00fd \u1ee9ng d\u1ee5ng v\u00e0o menu.
+
+  - Virtualenv d\u00f9ng --system-site-packages \u0111\u1ec3 th\u1ea5y c\u00e1c apt package
+    \u0111\u00e3 c\u00e0i tr\u00ean h\u1ec7 th\u1ed1ng (nh\u01b0 python3-gi, python3-qtpy...).
+
+================================================================================
+L\u01afU \u00dd QUAN TR\u1eccNG
+================================================================================
+
+  - requirements.txt v\u00e0 dependencies.txt l\u00e0 TH\u1ee6 C\u00d4NG.
+    py2deb KH\u00d4NG t\u1ef1 \u0111\u1ed9ng qu\u00e9t import.
+    T\u1ea1o/s\u1eeda c\u00e1c file n\u00e0y qua n\u00fat "S\u1eeda" trong tab Ph\u1ee5 thu\u1ed9c.
+
+  - File .deb \u0111\u01b0\u1ee3c l\u01b0u trong th\u01b0 m\u1ee5c d\u1ef1 \u00e1n v\u1edbi t\u00ean:
+        <t\u00ean-g\u00f3i>_<phi\u00ean-b\u1ea3n>_all.deb
+
+  - N\u1ebfu n\u00e2ng c\u1ea5p .deb, virtualenv c\u0169 b\u1ecb x\u00f3a v\u00e0 t\u1ea1o l\u1ea1i.
+    T\u1ea5t c\u1ea3 pip packages \u0111\u01b0\u1ee3c c\u00e0i l\u1ea1i m\u1edbi.
+
+  - C\u1ea7n c\u00e0i dpkg-dev tr\u00ean m\u00e1y build:
+        sudo apt install dpkg-dev
+
+================================================================================
+DANH S\u00c1CH FILE
+================================================================================
+
+  py2deb.json            \u2014 c\u1ea5u h\u00ecnh d\u1ef1 \u00e1n (t\u1ef1 t\u1ea1o khi build)
+  requirements.txt       \u2014 m\u1ed7i d\u00f2ng m\u1ed9t pip package
+  dependencies.txt       \u2014 m\u1ed7i d\u00f2ng m\u1ed9t apt package
+
+================================================================================
+KH\u1eaeC PH\u1ee4C S\u1ef0 C\u1ed0
+================================================================================
+
+  "dpkg-deb not found"
+      \u2192 C\u00e0i dpkg-dev:  sudo apt install dpkg-dev
+
+  "ModuleNotFoundError: No module named 'gi'"
+      \u2192 gi l\u00e0 PyGObject, m\u1ed9t apt package. Th\u00eam v\u00e0o dependencies.txt:
+            python3-gi
+            gir1.2-gtk-3.0   (t\u00f9y toolkit b\u1ea1n d\u00f9ng)
+
+  "Permission denied" khi c\u00e0i .deb
+      \u2192 D\u00f9ng sudo:  sudo dpkg -i <file>.deb
+
+  \u1ee8ng d\u1ee5ng kh\u00f4ng xu\u1ea5t hi\u1ec7n trong menu
+      \u2192 Ch\u1ea1y:  sudo update-desktop-database
+      \u2192 Ho\u1eb7c logout r\u1ed3i login l\u1ea1i.
+""",
 }
 
 _current_lang = "vi"
@@ -412,8 +618,10 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.config = ProjectConfig()
         self._builder = None
+        self._ui_widgets = []
         self._build_ui()
         self._connect_ui()
+        self._set_ui_enabled(False)
 
     def _build_ui(self):
         self.setWindowTitle("py2deb - Python to .deb Packager")
@@ -435,9 +643,12 @@ class MainWindow(QMainWindow):
         self.save_btn = QPushButton(_("save_config"))
         self.save_btn.setEnabled(False)
         self.lang_btn = QPushButton("VI" if _current_lang == "en" else "EN")
-        self.lang_btn.setFixedWidth(40)
+        self.lang_btn.setFixedWidth(50)
+        self.help_btn = QPushButton(_("help"))
         bar.addWidget(self.browse_btn)
         bar.addWidget(self.save_btn)
+        bar.addStretch()
+        bar.addWidget(self.help_btn)
         bar.addWidget(self.lang_btn)
         layout.addLayout(bar)
 
@@ -613,6 +824,10 @@ class MainWindow(QMainWindow):
         self.browse_btn.clicked.connect(self._on_browse)
         self.save_btn.clicked.connect(self._on_save)
         self.lang_btn.clicked.connect(self._toggle_lang)
+        self.help_btn.clicked.connect(self._on_help)
+        self._connect_tab_signals()
+
+    def _connect_tab_signals(self):
         self.entry_browse.clicked.connect(self._on_browse_entry)
         self.icon_browse.clicked.connect(self._on_browse_icon)
         self.icon_system.clicked.connect(self._on_browse_system_icon)
@@ -640,15 +855,19 @@ class MainWindow(QMainWindow):
         self.browse_btn.setText(_("browse"))
         self.save_btn.setText(_("save_config"))
         self.lang_btn.setText("EN" if _current_lang == "vi" else "VI")
+        self.help_btn.setText(_("help"))
         self.tabs.clear()
         self._build_config_tab()
         self._build_files_tab()
         self._build_deps_tab()
         self._build_build_tab()
+        self._connect_tab_signals()
         self.tabs.setCurrentIndex(0)
         self.status.showMessage(_("ready"))
         if self.project_path.text():
             self._load_project(self.project_path.text())
+        else:
+            self._set_ui_enabled(False)
 
     # ── Handlers ──
 
@@ -667,6 +886,11 @@ class MainWindow(QMainWindow):
                                 _("config_error_msg", str(e)))
         self._populate_ui()
 
+    def _set_ui_enabled(self, enabled):
+        for tab_idx in range(self.tabs.count()):
+            self.tabs.widget(tab_idx).setEnabled(enabled)
+        self.save_btn.setEnabled(enabled)
+
     def _populate_ui(self):
         c = self.config
         self.pkg_name.setText(c.package_name)
@@ -677,7 +901,7 @@ class MainWindow(QMainWindow):
         self.entrypoint.setText(c.entrypoint)
         self.icon_path.setText(c.icon)
         self.target_combo.setCurrentText(c.target_base)
-        self.save_btn.setEnabled(bool(c.project_dir))
+        self._set_ui_enabled(True)
         self._load_dep_files()
         self.status.showMessage(_("loaded", c.project_dir))
 
@@ -699,7 +923,7 @@ class MainWindow(QMainWindow):
     def _on_browse_entry(self):
         if not self.project_path.text():
             return
-        f, _ = QFileDialog.getOpenFileName(self, _("select_entry_title"), self.project_path.text(), _("file_filter_py"))
+        f, _ok = QFileDialog.getOpenFileName(self, _("select_entry_title"), self.project_path.text(), _("file_filter_py"))
         if f:
             try:
                 rel = str(Path(f).relative_to(Path(self.project_path.text())))
@@ -709,18 +933,16 @@ class MainWindow(QMainWindow):
             self.entrypoint.setText(rel)
 
     def _on_browse_icon(self):
-        f, _ = QFileDialog.getOpenFileName(self, _("select_icon_title"), "", _("file_filter_img"))
+        f, _ok = QFileDialog.getOpenFileName(self, _("select_icon_title"), "", _("file_filter_img"))
         if f:
             self.icon_path.setText(f)
 
     def _on_browse_system_icon(self):
-        icons_dir = "/usr/share/icons"
-        if Path(icons_dir).is_dir():
-            f, _ = QFileDialog.getOpenFileName(
-                self, _("select_system_icon_title"), icons_dir, _("file_filter_all")
-            )
-            if f:
-                self.icon_path.setText(f)
+        dlg = IconPickerDialog(self)
+        if dlg.exec() == QDialog.Accepted:
+            path = dlg.selected_icon_path()
+            if path:
+                self.icon_path.setText(path)
 
     def _load_dep_files(self):
         base = Path(self.project_path.text()) if self.project_path.text() else None
@@ -761,6 +983,10 @@ class MainWindow(QMainWindow):
         )
         if dlg.exec() == QDialog.Accepted:
             self.config.ignore_patterns = dlg.get_ignore_patterns()
+
+    def _on_help(self):
+        dlg = HelpDialog(self)
+        dlg.exec()
 
     def _on_build(self):
         self._sync_config()
@@ -817,3 +1043,132 @@ class MainWindow(QMainWindow):
         else:
             self.log_output.appendPlainText(_("error", msg))
             self.status.showMessage(_("build_failed"))
+
+
+class HelpDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(_("help_title"))
+        self.setMinimumSize(720, 540)
+        self.resize(780, 620)
+        layout = QVBoxLayout(self)
+
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setStyleSheet(
+            "font-family: 'JetBrains Mono', 'Consolas', 'Courier New', monospace;"
+            " font-size: 12px;"
+        )
+        lang_key = _current_lang + "_help"
+        text.setPlainText(_LANG.get(lang_key, _LANG["en_help"]))
+        layout.addWidget(text, stretch=1)
+
+        close_btn = QPushButton(_("close"))
+        close_btn.clicked.connect(self.accept)
+        hbox = QHBoxLayout()
+        hbox.addStretch()
+        hbox.addWidget(close_btn)
+        layout.addLayout(hbox)
+
+
+class IconPickerDialog(QDialog):
+    _SIZES = ["scalable", "256x256", "128x128", "96x96", "64x64", "48x48"]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(_("select_system_icon_title"))
+        self.setMinimumSize(650, 500)
+        self.resize(750, 550)
+        layout = QVBoxLayout(self)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText(_("search_icons_ph"))
+        layout.addWidget(self.search)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setViewMode(QListWidget.IconMode)
+        self.list_widget.setIconSize(QSize(48, 48))
+        self.list_widget.setResizeMode(QListWidget.Adjust)
+        self.list_widget.setGridSize(QSize(72, 78))
+        self.list_widget.setWordWrap(True)
+        self.list_widget.setSpacing(4)
+        layout.addWidget(self.list_widget, stretch=1)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        ok_btn = QPushButton("OK")
+        cancel_btn = QPushButton(_("cancel"))
+        btn_row.addWidget(ok_btn)
+        btn_row.addWidget(cancel_btn)
+        layout.addLayout(btn_row)
+
+        self._selected_path = ""
+        self._all_icons = []
+        self._load_icons()
+
+        self.search.textChanged.connect(self._filter)
+        ok_btn.clicked.connect(self._on_ok)
+        cancel_btn.clicked.connect(self.reject)
+        self.list_widget.itemDoubleClicked.connect(self._on_ok)
+
+    def _load_icons(self):
+        seen = set()
+        self._all_icons = []
+        base = Path("/usr/share/icons")
+
+        if not base.is_dir():
+            return
+
+        themes = ["hicolor"]
+        for d in sorted(base.iterdir()):
+            if d.is_dir() and d.name not in themes and (d / "index.theme").exists():
+                themes.append(d.name)
+
+        for theme in themes:
+            theme_dir = base / theme
+            if not theme_dir.is_dir():
+                continue
+            for size in self._SIZES:
+                apps_dir = theme_dir / size / "apps"
+                if apps_dir.is_dir():
+                    for icon_file in sorted(apps_dir.iterdir()):
+                        if icon_file.suffix.lower() in (".png", ".svg", ".xpm"):
+                            name = icon_file.stem
+                            if name not in seen:
+                                seen.add(name)
+                                self._all_icons.append((name, str(icon_file)))
+                            if len(seen) >= 1000:
+                                break
+                if len(seen) >= 1000:
+                    break
+            if len(seen) >= 1000:
+                break
+
+        self._all_icons.sort(key=lambda x: x[0])
+        self._populate(self._all_icons)
+
+    def _populate(self, icons):
+        self.list_widget.clear()
+        for name, path in icons:
+            item = QListWidgetItem(name)
+            item.setIcon(QIcon(path))
+            item.setData(Qt.UserRole, path)
+            item.setToolTip(path)
+            item.setSizeHint(QSize(68, 68))
+            self.list_widget.addItem(item)
+
+    def _filter(self, text):
+        if not text:
+            self._populate(self._all_icons)
+        else:
+            filtered = [(n, p) for n, p in self._all_icons if text.lower() in n.lower()]
+            self._populate(filtered)
+
+    def _on_ok(self):
+        item = self.list_widget.currentItem()
+        if item:
+            self._selected_path = item.data(Qt.UserRole)
+        self.accept()
+
+    def selected_icon_path(self):
+        return self._selected_path
