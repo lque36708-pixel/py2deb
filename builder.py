@@ -1,4 +1,5 @@
 import os
+import re
 import stat
 import json
 import shutil
@@ -8,6 +9,13 @@ from pathlib import Path
 from fnmatch import fnmatch
 from dataclasses import dataclass, asdict
 from PyQt5.QtCore import QThread, pyqtSignal
+
+
+_VERSION_RE = re.compile(r'^\d[a-z0-9.+~-]*$')
+
+
+def sanitize_name(name: str) -> str:
+    return re.sub(r'-+', '-', re.sub(r'[^a-z0-9+.-]', '-', name.lower().strip())).strip('-')
 
 
 @dataclass
@@ -31,7 +39,12 @@ class ProjectConfig:
         d = directory or self.project_dir
         if not d:
             return
-        data = {k: v for k, v in asdict(self).items() if k != "project_dir" and v}
+        data = dict(asdict(self))
+        data.pop("project_dir", None)
+        data = {k: v for k, v in data.items()
+                if k != "ignore_patterns" or v is not None}
+        if "ignore_patterns" not in data:
+            data["ignore_patterns"] = []
         (Path(d) / "py2deb.json").write_text(
             json.dumps(data, indent=2, ensure_ascii=False)
         )
@@ -56,22 +69,48 @@ class BuildWorker(QThread):
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = config
+        self._cancel_requested = False
+
+    def cancel(self):
+        self._cancel_requested = True
 
     def run(self):
         try:
-            self.finished.emit(self._build())
+            result = self._build()
+            if self._cancel_requested:
+                self.error.emit("Cancelled")
+            else:
+                self.finished.emit(result)
         except Exception as e:
             self.error.emit(str(e))
+        finally:
+            tmp = getattr(self, "_tmp", None)
+            if tmp is not None:
+                shutil.rmtree(tmp, ignore_errors=True)
 
     def _build(self):
         cfg = self.config
-        app_name = cfg.package_name.lower().replace(" ", "-")
-        cmd_name = (cfg.command_name or app_name).lower().replace(" ", "-")
-        self.progress.emit("Creating build structure...")
 
+        if not _VERSION_RE.match(cfg.version):
+            raise RuntimeError(
+                f"Invalid version: {cfg.version!r} — "
+                "must start with a digit and only contain [a-z0-9.+~-]"
+            )
+
+        app_name = sanitize_name(cfg.package_name)
+        cmd_name = sanitize_name(cfg.command_name) or app_name
+        target_base = sanitize_name(cfg.target_base).strip("/")
+        if not app_name:
+            raise RuntimeError("Package name is empty — enter a package name in Config tab")
+        if not target_base:
+            raise RuntimeError("Target base is invalid")
+
+        self.progress.emit("Creating build structure...")
         tmp = Path(tempfile.mkdtemp(prefix="py2deb_"))
+        self._tmp = tmp
+
         (tmp / "DEBIAN").mkdir()
-        app_dir = tmp / cfg.target_base / app_name
+        app_dir = tmp / target_base / app_name
         app_dir.mkdir(parents=True)
         bin_dir = tmp / "usr" / "bin"
         bin_dir.mkdir(parents=True)
@@ -82,6 +121,8 @@ class BuildWorker(QThread):
             raise RuntimeError(f"Project not found: {cfg.project_dir}")
 
         for item in proj.iterdir():
+            if self._cancel_requested:
+                raise RuntimeError("Cancelled")
             if any(fnmatch(item.name, p) for p in cfg.ignore_patterns):
                 continue
             if item.is_dir():
@@ -92,16 +133,16 @@ class BuildWorker(QThread):
 
         proj_dir = Path(cfg.project_dir)
 
-        req_src = proj_dir / "requirements.txt"
-        deps_src = proj_dir / "dependencies.txt"
-
-        req_dst = app_dir / "requirements.txt"
-        deps_dst = app_dir / "dependencies.txt"
-
-        shutil.copy2(req_src if req_src.exists() else Path("/dev/null"), req_dst)
-        shutil.copy2(deps_src if deps_src.exists() else Path("/dev/null"), deps_dst)
+        for name in ("requirements.txt", "dependencies.txt"):
+            src = proj_dir / name
+            dst = app_dir / name
+            if src.exists():
+                shutil.copy2(src, dst)
+            else:
+                dst.write_text("")
 
         apt_deps = []
+        deps_src = proj_dir / "dependencies.txt"
         if deps_src.exists():
             for line in deps_src.read_text().splitlines():
                 line = line.strip()
@@ -123,22 +164,36 @@ class BuildWorker(QThread):
         )
 
         self.progress.emit("Generating postinst script...")
-        base = f"/{cfg.target_base}/{app_name}"
+        base = f"/{target_base}/{app_name}"
         postinst = (tmp / "DEBIAN" / "postinst")
         postinst.write_text(
             "#!/bin/bash\nset -e\n"
             f'APP_DIR="{base}"\nVENV_DIR="$APP_DIR/venv"\n'
-            'if [ ! -d "$VENV_DIR" ]; then\n'
-            '    python3 -m venv "$VENV_DIR"\nfi\n'
+            'rm -rf "$VENV_DIR"\n'
+            'python3 -m venv --system-site-packages "$VENV_DIR"\n'
             'if [ -f "$APP_DIR/requirements.txt" ]; then\n'
-            '    "$VENV_DIR/bin/python3" -m pip install --no-input -r "$APP_DIR/requirements.txt"\nfi\n'
+            '    "$VENV_DIR/bin/python3" -m pip install --no-input --no-cache-dir -r "$APP_DIR/requirements.txt"\nfi\n'
             "# Register .desktop file in application menu\n"
             "if command -v update-desktop-database &>/dev/null; then\n"
             "    update-desktop-database /usr/share/applications 2>/dev/null || true\n"
             "fi\n"
             "exit 0\n"
         )
-        postinst.chmod(postinst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        postinst.chmod(0o755)
+
+        self.progress.emit("Generating prerm script...")
+        prerm = tmp / "DEBIAN" / "prerm"
+        prerm.write_text(
+            "#!/bin/bash\nset -e\n"
+            f'APP_DIR="{base}"\n'
+            'case "$1" in\n'
+            '    remove|purge|upgrade|deconfigure)\n'
+            '        rm -rf "$APP_DIR/venv"\n'
+            '        ;;\n'
+            'esac\n'
+            "exit 0\n"
+        )
+        prerm.chmod(0o755)
 
         entry = cfg.entrypoint or "main.py"
         wrapper = bin_dir / cmd_name
@@ -146,7 +201,7 @@ class BuildWorker(QThread):
             "#!/bin/bash\n"
             f"exec {base}/venv/bin/python3 {base}/{entry} \"$@\"\n"
         )
-        wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        wrapper.chmod(0o755)
 
         self.progress.emit("Generating .desktop file...")
         desk = tmp / "usr" / "share" / "applications"
@@ -178,8 +233,6 @@ class BuildWorker(QThread):
                 raise RuntimeError(f"dpkg-deb failed: {r.stderr.strip()}")
         except FileNotFoundError:
             raise RuntimeError("dpkg-deb not found — install dpkg-dev")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
         self.progress.emit(f"Done: {output}")
         return str(output)

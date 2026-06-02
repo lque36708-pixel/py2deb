@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import (
     QTabWidget, QLineEdit, QTextEdit, QPushButton, QLabel,
     QTreeWidget, QTreeWidgetItem, QListWidget, QListWidgetItem,
     QPlainTextEdit, QFileDialog, QGroupBox, QComboBox, QStatusBar,
+    QMenu, QMessageBox,
 )
 from PyQt5.QtCore import Qt, QUrl
 from PyQt5.QtGui import QDesktopServices
@@ -106,7 +107,6 @@ class MainWindow(QMainWindow):
         gl = QVBoxLayout(g)
         self.target_combo = QComboBox()
         self.target_combo.addItems(["opt", "usr/local", "usr/lib"])
-        self.target_combo.setEditable(True)
         self.target_combo.setCurrentText("opt")
         gl.addWidget(QLabel("Base install directory on target system:"))
         gl.addWidget(self.target_combo)
@@ -133,6 +133,8 @@ class MainWindow(QMainWindow):
         self.file_tree = QTreeWidget()
         self.file_tree.setHeaderLabel("Project Files")
         self.file_tree.setMinimumHeight(150)
+        self.file_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.file_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         self.refresh_btn = QPushButton("Refresh Preview")
         pl.addWidget(self.file_tree)
         pl.addWidget(self.refresh_btn)
@@ -142,6 +144,12 @@ class MainWindow(QMainWindow):
     def _build_deps_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
+
+        top = QHBoxLayout()
+        top.addStretch()
+        self.refresh_deps_btn = QPushButton("Refresh")
+        top.addWidget(self.refresh_deps_btn)
+        layout.addLayout(top)
 
         g1 = QGroupBox("requirements.txt — Pip Dependencies")
         g1l = QVBoxLayout(g1)
@@ -242,6 +250,7 @@ class MainWindow(QMainWindow):
         self.refresh_btn.clicked.connect(self._refresh_tree)
         self.req_edit_btn.clicked.connect(lambda: self._open_file("requirements.txt"))
         self.deps_edit_btn.clicked.connect(lambda: self._open_file("dependencies.txt"))
+        self.refresh_deps_btn.clicked.connect(self._load_dep_files)
         self.build_btn.clicked.connect(self._on_build)
         self.cancel_btn.clicked.connect(self._on_cancel)
         self.clear_btn.clicked.connect(self.log_output.clear)
@@ -258,8 +267,9 @@ class MainWindow(QMainWindow):
         try:
             self.config = ProjectConfig.load(directory)
         except Exception as e:
-            self.config = ProjectConfig()
-            self.status.showMessage(f"Error loading config: {e}")
+            self.config = ProjectConfig(project_dir=directory)
+            QMessageBox.warning(self, "Config Load Error",
+                                f"Could not load py2deb.json:\n{e}\n\nDefaults applied.")
         self._populate_ui()
 
     def _populate_ui(self):
@@ -293,7 +303,7 @@ class MainWindow(QMainWindow):
         self.config.description = self.description.toPlainText().strip()
         self.config.entrypoint = self.entrypoint.text().strip()
         self.config.icon = self.icon_path.text().strip()
-        self.config.target_base = self.target_combo.currentText().strip()
+        self.config.target_base = self.target_combo.currentText().strip().lstrip("/")
         self.config.ignore_patterns = [self.ignore_list.item(i).text() for i in range(self.ignore_list.count())]
 
     def _on_browse_entry(self):
@@ -323,24 +333,21 @@ class MainWindow(QMainWindow):
         if not base or not base.is_dir():
             return
 
-        for name in ("requirements.txt", "dependencies.txt"):
+        for name, view, warn in [
+            ("requirements.txt", self.req_view, self.req_warning),
+            ("dependencies.txt", self.deps_view, self.deps_warning),
+        ]:
             f = base / name
-            if not f.exists():
-                f.write_text("")
-
-        req = (base / "requirements.txt").read_text()
-        self.req_view.setPlainText(req)
-        if req.strip():
-            self.req_warning.clear()
-        else:
-            self.req_warning.setText("⚠ requirements.txt đang trống — app sẽ không có pip dependencies nào được cài!")
-
-        deps = (base / "dependencies.txt").read_text()
-        self.deps_view.setPlainText(deps)
-        if deps.strip():
-            self.deps_warning.clear()
-        else:
-            self.deps_warning.setText("⚠ dependencies.txt đang trống — sẽ không có apt package nào được thêm vào Depends!")
+            if f.exists():
+                content = f.read_text()
+                if content.strip():
+                    warn.clear()
+                else:
+                    warn.setText(f"⚠ {name} đang trống — sẽ bỏ qua bước này khi build!")
+            else:
+                content = ""
+                warn.setText(f"⚠ File {name} không tồn tại — sẽ bỏ qua bước này khi build!")
+            view.setPlainText(content)
 
     def _open_file(self, filename):
         f = Path(self.project_path.text()) / filename
@@ -366,7 +373,7 @@ class MainWindow(QMainWindow):
             return
         patterns = [self.ignore_list.item(i).text() for i in range(self.ignore_list.count())]
         self._populate(self.file_tree, Path(d), d, patterns)
-        self.file_tree.expandAll()
+        self.file_tree.expandToDepth(0)
 
     def _populate(self, parent, path, base_dir, patterns):
         try:
@@ -378,11 +385,54 @@ class MainWindow(QMainWindow):
             ignored = any(fnmatch(rel, pat) or fnmatch(rel, f"*/{pat}") or fnmatch(rel, f"{pat}/*") for pat in patterns)
             item = QTreeWidgetItem(parent)
             item.setText(0, p.name)
+            item.setData(0, Qt.ItemDataRole.UserRole, rel)
             item.setToolTip(0, rel)
             if ignored:
                 item.setForeground(0, Qt.gray)
-            if p.is_dir():
+            try:
+                is_dir = p.is_dir()
+            except OSError:
+                is_dir = False
+            if is_dir:
                 self._populate(item, p, base_dir, patterns)
+
+    def _on_tree_context_menu(self, pos):
+        item = self.file_tree.itemAt(pos)
+        if not item:
+            return
+        rel = item.data(0, Qt.ItemDataRole.UserRole)
+        if not rel:
+            return
+
+        menu = QMenu()
+        full_path = Path(self.project_path.text(), rel)
+
+        ignore_this = menu.addAction(f"Ignore \"{item.text(0)}\"")
+        ignore_all: QMenu = None
+        if full_path.is_dir():
+            ignore_all = menu.addAction(f"Ignore all \"{item.text(0)}\" folders")
+        else:
+            ext = full_path.suffix
+            if ext:
+                ignore_all = menu.addAction(f"Ignore all *{ext} files")
+            else:
+                ignore_all = menu.addAction(f"Ignore all \"{item.text(0)}\" files")
+
+        action = menu.exec(self.file_tree.viewport().mapToGlobal(pos))
+
+        if action == ignore_this:
+            if full_path.is_dir():
+                QListWidgetItem(item.text(0), self.ignore_list)
+            else:
+                QListWidgetItem(rel, self.ignore_list)
+            self._refresh_tree()
+        elif action == ignore_all:
+            if full_path.is_dir():
+                QListWidgetItem(item.text(0), self.ignore_list)
+            else:
+                ext = full_path.suffix
+                QListWidgetItem(f"*{ext}" if ext else item.text(0), self.ignore_list)
+            self._refresh_tree()
 
     def _reload_dep_files(self):
         self._load_dep_files()
@@ -390,11 +440,20 @@ class MainWindow(QMainWindow):
     def _on_build(self):
         self._sync_config()
         self._load_dep_files()
+        errors = []
         if not self.config.project_dir:
-            self.log_output.appendPlainText("ERROR: No project selected")
-            return
+            errors.append("No project selected")
+        if not self.config.package_name:
+            errors.append("Package name is empty")
         if not self.config.entrypoint:
-            self.log_output.appendPlainText("ERROR: No entry point")
+            errors.append("Entry point is empty")
+        elif self.project_path.text():
+            ep = Path(self.project_path.text()) / self.config.entrypoint
+            if not ep.exists():
+                errors.append(f"Entry point file not found: {self.config.entrypoint}")
+        if errors:
+            for e in errors:
+                self.log_output.appendPlainText(f"ERROR: {e}")
             return
         self.log_output.clear()
         req_file = Path(self.project_path.text()) / "requirements.txt"
@@ -411,11 +470,10 @@ class MainWindow(QMainWindow):
 
     def _on_cancel(self):
         if self._builder and self._builder.isRunning():
-            self._builder.terminate()
+            self._builder.cancel()
             self._builder.wait()
         self.build_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
-        self.log_output.appendPlainText("Cancelled.")
 
     def _on_build_done(self, path):
         self.build_btn.setEnabled(True)
