@@ -1,6 +1,4 @@
-import os
 import re
-import stat
 import json
 import shutil
 import tempfile

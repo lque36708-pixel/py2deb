@@ -1,3 +1,4 @@
+import copy
 from pathlib import Path
 from fnmatch import fnmatch
 
@@ -382,7 +383,12 @@ class MainWindow(QMainWindow):
             return
         for p in items:
             rel = str(p.relative_to(base_dir))
-            ignored = any(fnmatch(rel, pat) or fnmatch(rel, f"*/{pat}") or fnmatch(rel, f"{pat}/*") for pat in patterns)
+            parts = rel.replace("\\", "/").split("/")
+            ignored = any(
+                fnmatch(rel, pat) or
+                any(fnmatch(part, pat) for part in parts)
+                for pat in patterns
+            )
             item = QTreeWidgetItem(parent)
             item.setText(0, p.name)
             item.setData(0, Qt.ItemDataRole.UserRole, rel)
@@ -462,7 +468,7 @@ class MainWindow(QMainWindow):
         self.build_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.status.showMessage("Building...")
-        self._builder = BuildWorker(self.config)
+        self._builder = BuildWorker(copy.deepcopy(self.config))
         self._builder.progress.connect(self.log_output.appendPlainText)
         self._builder.finished.connect(self._on_build_done)
         self._builder.error.connect(self._on_build_error)
@@ -486,5 +492,9 @@ class MainWindow(QMainWindow):
     def _on_build_error(self, msg):
         self.build_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
-        self.log_output.appendPlainText(f"\nERROR: {msg}")
-        self.status.showMessage("Build failed")
+        if msg == "Cancelled":
+            self.log_output.appendPlainText("Cancelled.")
+            self.status.showMessage("Build cancelled")
+        else:
+            self.log_output.appendPlainText(f"\nERROR: {msg}")
+            self.status.showMessage("Build failed")
