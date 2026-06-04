@@ -1,4 +1,5 @@
 import copy
+import subprocess
 from pathlib import Path
 from fnmatch import fnmatch
 
@@ -7,9 +8,9 @@ from PyQt5.QtWidgets import (
     QTabWidget, QLineEdit, QTextEdit, QPushButton, QLabel,
     QTreeWidget, QTreeWidgetItem, QListWidget, QListWidgetItem,
     QPlainTextEdit, QFileDialog, QGroupBox, QComboBox, QStatusBar,
-    QMenu, QMessageBox, QDialog, QCheckBox,
+    QMenu, QMessageBox, QDialog, QCheckBox, QProgressBar,
 )
-from PyQt5.QtCore import Qt, QUrl, QSize
+from PyQt5.QtCore import Qt, QUrl, QSize, QTimer
 from PyQt5.QtGui import QDesktopServices, QIcon
 
 from builder import ProjectConfig, BuildWorker
@@ -620,6 +621,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.config = ProjectConfig()
         self._builder = None
+        self._spinner_timer = QTimer()
+        self._spinner_idx = 0
         self._ui_widgets = []
         self._build_ui()
         self._connect_ui()
@@ -804,17 +807,41 @@ class MainWindow(QMainWindow):
         tab = QWidget()
         layout = QVBoxLayout(tab)
 
-        g = QGroupBox(_("build_log"))
-        gl = QVBoxLayout(g)
-        self.log_output = QPlainTextEdit()
-        self.log_output.setReadOnly(True)
-        self.log_output.setStyleSheet(
-            "font-family: 'JetBrains Mono', 'Consolas', 'Courier New', monospace;"
-            " font-size: 12px; background-color: #1e1e1e; color: #d4d4d4;"
-        )
-        gl.addWidget(self.log_output, stretch=1)
-        layout.addWidget(g, stretch=1)
+        # Progress area (hidden until build starts)
+        self.progress_widget = QWidget()
+        pw = QVBoxLayout(self.progress_widget)
+        pw.setContentsMargins(0, 0, 0, 0)
 
+        self.task_label = QLabel()
+        self.task_label.setStyleSheet("font-size: 14px; font-weight: bold;")
+        pw.addWidget(self.task_label)
+
+        progress_row = QHBoxLayout()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setMinimum(0)
+        self.progress_bar.setMaximum(100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
+        self.progress_bar.setFixedHeight(24)
+        progress_row.addWidget(self.progress_bar, stretch=1)
+
+        self.spinner_label = QLabel()
+        self.spinner_label.setFixedWidth(24)
+        self.spinner_label.setStyleSheet("font-size: 18px; font-weight: bold;")
+        progress_row.addWidget(self.spinner_label)
+        pw.addLayout(progress_row)
+
+        detail_row = QHBoxLayout()
+        self.detail_btn = QPushButton("Detail \u25bc")
+        self.detail_btn.setFixedWidth(80)
+        detail_row.addWidget(self.detail_btn)
+        detail_row.addStretch()
+        pw.addLayout(detail_row)
+
+        self.progress_widget.setVisible(False)
+        layout.addWidget(self.progress_widget)
+
+        # Buttons
         bw = QHBoxLayout()
         self.build_btn = QPushButton(_("build_deb"))
         self.build_btn.setStyleSheet("font-weight: bold; padding: 10px 24px; font-size: 14px;")
@@ -823,6 +850,18 @@ class MainWindow(QMainWindow):
         bw.addWidget(self.build_btn); bw.addWidget(self.cancel_btn); bw.addWidget(self.clear_btn)
         bw.addStretch()
         layout.addLayout(bw)
+
+        # Log (hidden by default)
+        self.log_output = QPlainTextEdit()
+        self.log_output.setReadOnly(True)
+        self.log_output.setStyleSheet(
+            "font-family: 'JetBrains Mono', 'Consolas', 'Courier New', monospace;"
+            " font-size: 12px; background-color: #1e1e1e; color: #d4d4d4;"
+        )
+        self.log_output.setVisible(False)
+        layout.addWidget(self.log_output, stretch=1)
+
+        layout.addStretch()
         self.tabs.addTab(tab, _("build_tab"))
 
     def _connect_ui(self):
@@ -841,9 +880,10 @@ class MainWindow(QMainWindow):
         self.req_edit_btn.clicked.connect(lambda: self._open_file("requirements.txt"))
         self.deps_edit_btn.clicked.connect(lambda: self._open_file("dependencies.txt"))
         self.refresh_deps_btn.clicked.connect(self._load_dep_files)
+        self.detail_btn.clicked.connect(self._toggle_detail)
         self.build_btn.clicked.connect(self._on_build)
         self.cancel_btn.clicked.connect(self._on_cancel)
-        self.clear_btn.clicked.connect(self.log_output.clear)
+        self.clear_btn.clicked.connect(self._on_clear)
 
     # ── Language ──
 
@@ -974,8 +1014,9 @@ class MainWindow(QMainWindow):
 
     def _open_file(self, filename):
         f = Path(self.project_path.text()) / filename
-        if f.exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(f)))
+        if not f.exists():
+            f.write_text("")
+        subprocess.Popen(["xdg-open", str(f)])
 
     def _open_ignore_dialog(self):
         dlg = IgnoreDialog(self.config.ignore_patterns, self)
@@ -990,6 +1031,23 @@ class MainWindow(QMainWindow):
         )
         if dlg.exec() == QDialog.Accepted:
             self.config.ignore_patterns = dlg.get_ignore_patterns()
+
+    def _toggle_detail(self):
+        visible = not self.log_output.isVisible()
+        self.log_output.setVisible(visible)
+        self.detail_btn.setText("Detail \u25b2" if visible else "Detail \u25bc")
+
+    def _update_spinner(self):
+        chars = ["\u25d0", "\u25d3", "\u25d1", "\u25d2"]
+        idx = getattr(self, "_spinner_idx", 0)
+        self._spinner_idx = (idx + 1) % len(chars)
+        self.spinner_label.setText(chars[self._spinner_idx])
+
+    def _on_progress(self, step, step_progress, message):
+        total_pct = int(step / 5 * 100 + step_progress / 5 * 100)
+        self.progress_bar.setValue(total_pct)
+        self.task_label.setText(f"\u23f3 {message}")
+        self.log_output.appendPlainText(message)
 
     def _on_help(self):
         dlg = HelpDialog(self)
@@ -1010,8 +1068,7 @@ class MainWindow(QMainWindow):
             if not ep.exists():
                 errors.append(_("error_entry_not_found", self.config.entrypoint))
         if errors:
-            for e in errors:
-                self.log_output.appendPlainText(_("error", e))
+            QMessageBox.warning(self, _("error"), "\n".join(errors))
             return
         self.log_output.clear()
         req_file = Path(self.project_path.text()) / "requirements.txt"
@@ -1020,20 +1077,44 @@ class MainWindow(QMainWindow):
         self.build_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.status.showMessage(_("building"))
+        self.progress_widget.setVisible(True)
+        self.detail_btn.setText("Detail \u25bc")
+        self.log_output.setVisible(False)
+        self.log_output.clear()
+        self._spinner_idx = 0
+        self.spinner_label.setText("\u25d0")
+        self._spinner_timer = QTimer()
+        self._spinner_timer.timeout.connect(self._update_spinner)
+        self._spinner_timer.start(100)
+        self.progress_bar.setValue(0)
+        self.task_label.setText("\u23f3 Starting...")
         self._builder = BuildWorker(copy.deepcopy(self.config))
-        self._builder.progress.connect(self.log_output.appendPlainText)
+        self._builder.progress.connect(self._on_progress)
         self._builder.finished.connect(self._on_build_done)
         self._builder.error.connect(self._on_build_error)
         self._builder.start()
+
+    def _on_clear(self):
+        self.log_output.clear()
+        self.progress_bar.setValue(0)
+        self.task_label.setText("")
+        self.spinner_label.clear()
+        self.progress_widget.setVisible(False)
 
     def _on_cancel(self):
         if self._builder and self._builder.isRunning():
             self._builder.cancel()
             self._builder.wait()
+        self._spinner_timer.stop()
+        self.spinner_label.clear()
         self.build_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
 
     def _on_build_done(self, path):
+        self._spinner_timer.stop()
+        self.spinner_label.clear()
+        self.progress_bar.setValue(100)
+        self.task_label.setText(f"\u2705 Build complete: {path}")
         self.build_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.config.save()
@@ -1042,6 +1123,10 @@ class MainWindow(QMainWindow):
         self.status.showMessage(_("build_complete"))
 
     def _on_build_error(self, msg):
+        self._spinner_timer.stop()
+        self.spinner_label.clear()
+        self.progress_bar.setValue(0)
+        self.task_label.setText(f"\u274c Build failed")
         self.build_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         if msg == "Cancelled":

@@ -61,7 +61,7 @@ class ProjectConfig:
 
 
 class BuildWorker(QThread):
-    progress = pyqtSignal(str)
+    progress = pyqtSignal(int, float, str)
     finished = pyqtSignal(str)
     error = pyqtSignal(str)
 
@@ -104,7 +104,7 @@ class BuildWorker(QThread):
         if not target_base:
             raise RuntimeError("Target base is invalid")
 
-        self.progress.emit("Creating build structure...")
+        self.progress.emit(0, 1.0, "Creating build structure...")
         tmp = Path(tempfile.mkdtemp(prefix="py2deb_"))
         self._tmp = tmp
 
@@ -114,11 +114,18 @@ class BuildWorker(QThread):
         bin_dir = tmp / "usr" / "bin"
         bin_dir.mkdir(parents=True)
 
-        self.progress.emit("Copying project files...")
         proj = Path(cfg.project_dir)
         if not proj.is_dir():
             raise RuntimeError(f"Project not found: {cfg.project_dir}")
 
+        # Count total files for progress
+        total_files = 0
+        for p in proj.rglob("*"):
+            if p.is_file():
+                total_files += 1
+
+        self.progress.emit(1, 0.0, "Copying project files...")
+        copied = 0
         for item in proj.iterdir():
             if self._cancel_requested:
                 raise RuntimeError("Cancelled")
@@ -127,8 +134,13 @@ class BuildWorker(QThread):
             if item.is_dir():
                 shutil.copytree(item, app_dir / item.name,
                                 ignore=lambda d, c: {n for n in c if any(fnmatch(n, p) for p in cfg.ignore_patterns)})
+                n = sum(1 for f in item.rglob("*") if f.is_file())
+                copied += n
             else:
                 shutil.copy2(item, app_dir / item.name)
+                copied += 1
+            if total_files > 0:
+                self.progress.emit(1, min(copied / total_files, 1.0), "Copying project files...")
 
         proj_dir = Path(cfg.project_dir)
 
@@ -152,7 +164,7 @@ class BuildWorker(QThread):
         if apt_deps:
             depends += ", " + ", ".join(apt_deps)
 
-        self.progress.emit("Generating control file...")
+        self.progress.emit(2, 0.0, "Generating control file...")
         (tmp / "DEBIAN" / "control").write_text(
             f"Package: {app_name}\n"
             f"Version: {cfg.version}\n"
@@ -162,7 +174,7 @@ class BuildWorker(QThread):
             f"Description: {(cfg.description or 'Python app').replace(chr(10), chr(10) + ' ')}\n"
         )
 
-        self.progress.emit("Generating postinst script...")
+        self.progress.emit(2, 0.25, "Generating postinst script...")
         base = f"/{target_base}/{app_name}"
         postinst = (tmp / "DEBIAN" / "postinst")
         postinst.write_text(
@@ -180,7 +192,7 @@ class BuildWorker(QThread):
         )
         postinst.chmod(0o755)
 
-        self.progress.emit("Generating prerm script...")
+        self.progress.emit(2, 0.50, "Generating prerm script...")
         prerm = tmp / "DEBIAN" / "prerm"
         prerm.write_text(
             "#!/bin/bash\nset -e\n"
@@ -194,6 +206,7 @@ class BuildWorker(QThread):
         )
         prerm.chmod(0o755)
 
+        self.progress.emit(2, 0.65, "Generating wrapper script...")
         entry = cfg.entrypoint or "main.py"
         wrapper = bin_dir / cmd_name
         wrapper.write_text(
@@ -202,7 +215,7 @@ class BuildWorker(QThread):
         )
         wrapper.chmod(0o755)
 
-        self.progress.emit("Generating .desktop file...")
+        self.progress.emit(2, 0.80, "Generating .desktop file...")
         desk = tmp / "usr" / "share" / "applications"
         desk.mkdir(parents=True)
         desktop_content = (
@@ -223,7 +236,7 @@ class BuildWorker(QThread):
 
         (desk / f"{cmd_name}.desktop").write_text(desktop_content)
 
-        self.progress.emit("Building .deb package...")
+        self.progress.emit(3, 0.0, "Building .deb package...")
         output = Path(cfg.project_dir) / f"{app_name}_{cfg.version}_all.deb"
         try:
             r = subprocess.run(["dpkg-deb", "--build", str(tmp), str(output)],
@@ -233,5 +246,5 @@ class BuildWorker(QThread):
         except FileNotFoundError:
             raise RuntimeError("dpkg-deb not found — install dpkg-dev")
 
-        self.progress.emit(f"Done: {output}")
+        self.progress.emit(4, 1.0, f"Done: {output}")
         return str(output)
