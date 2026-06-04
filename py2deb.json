@@ -1,0 +1,20 @@
+{
+  "package_name": "py2deb",
+  "command_name": "",
+  "version": "1.0.0",
+  "maintainer": "CommercialCup3335",
+  "description": "Build project python thành bộ cài .deb\nSẽ tạo kèm python venv để chạy app",
+  "entrypoint": "main.py",
+  "target_base": "opt",
+  "ignore_patterns": [
+    "__pycache__",
+    "*.pyc",
+    ".git",
+    ".venv",
+    "venv",
+    "SKILL.md",
+    "py2deb.json"
+  ],
+  "terminal": false,
+  "icon": "/usr/share/icons/Papirus/128x128/apps/Etermutilities-terminal.svg"
+}

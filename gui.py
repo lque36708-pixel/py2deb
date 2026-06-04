@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import (
     QTabWidget, QLineEdit, QTextEdit, QPushButton, QLabel,
     QTreeWidget, QTreeWidgetItem, QListWidget, QListWidgetItem,
     QPlainTextEdit, QFileDialog, QGroupBox, QComboBox, QStatusBar,
-    QMenu, QMessageBox, QDialog,
+    QMenu, QMessageBox, QDialog, QCheckBox,
 )
 from PyQt5.QtCore import Qt, QUrl, QSize
 from PyQt5.QtGui import QDesktopServices, QIcon
@@ -31,6 +31,7 @@ _LANG = {
         "entry_point": "Entry Point:",
         "icon": "Icon:",
         "system_icons": "System Icons",
+        "run_in_terminal": "Run in Terminal:",
         "target_dir": "Target Directory",
         "target_dir_label": "Base install directory on target system:",
         "edit_ignore": "Edit Ignore Patterns",
@@ -118,6 +119,7 @@ _LANG = {
         "entry_point": "T\u1eadp tin ch\u00ednh:",
         "icon": "Bi\u1ec3u t\u01b0\u1ee3ng:",
         "system_icons": "Bi\u1ec3u t\u01b0\u1ee3ng h\u1ec7 th\u1ed1ng",
+        "run_in_terminal": "Ch\u1ea1y trong Terminal:",
         "target_dir": "Th\u01b0 m\u1ee5c \u0111\u00edch",
         "target_dir_label": "Th\u01b0 m\u1ee5c c\u00e0i \u0111\u1eb7t tr\u00ean m\u00e1y \u0111\u00edch:",
         "edit_ignore": "Ch\u1ec9nh s\u1eeda Ignore",
@@ -689,6 +691,9 @@ class MainWindow(QMainWindow):
         cbox.addWidget(self.command_name)
         f2.addRow(_("terminal_cmd"), crow)
 
+        self.run_in_terminal = QCheckBox()
+        f2.addRow(_("run_in_terminal"), self.run_in_terminal)
+
         erow = QWidget(); ebox = QHBoxLayout(erow); ebox.setContentsMargins(0,0,0,0)
         self.entrypoint = QLineEdit(); self.entrypoint.setPlaceholderText(_("entry_ph"))
         self.entry_browse = QPushButton(_("browse"))
@@ -865,7 +870,7 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(0)
         self.status.showMessage(_("ready"))
         if self.project_path.text():
-            self._load_project(self.project_path.text())
+            self._populate_ui()
         else:
             self._set_ui_enabled(False)
 
@@ -900,6 +905,7 @@ class MainWindow(QMainWindow):
         self.description.setPlainText(c.description)
         self.entrypoint.setText(c.entrypoint)
         self.icon_path.setText(c.icon)
+        self.run_in_terminal.setChecked(c.terminal)
         self.target_combo.setCurrentText(c.target_base)
         self._set_ui_enabled(True)
         self._load_dep_files()
@@ -918,6 +924,7 @@ class MainWindow(QMainWindow):
         self.config.description = self.description.toPlainText().strip()
         self.config.entrypoint = self.entrypoint.text().strip()
         self.config.icon = self.icon_path.text().strip()
+        self.config.terminal = self.run_in_terminal.isChecked()
         self.config.target_base = self.target_combo.currentText().strip().lstrip("/")
 
     def _on_browse_entry(self):
@@ -928,7 +935,7 @@ class MainWindow(QMainWindow):
             try:
                 rel = str(Path(f).relative_to(Path(self.project_path.text())))
             except ValueError:
-                self.log_output.appendPlainText(_("error_entry_outside"))
+                QMessageBox.warning(self, _("error"), _("error_entry_outside"))
                 return
             self.entrypoint.setText(rel)
 
@@ -1105,6 +1112,7 @@ class IconPickerDialog(QDialog):
         self._selected_path = ""
         self._all_icons = []
         self._load_icons()
+        self.search.setFocus()
 
         self.search.textChanged.connect(self._filter)
         ok_btn.clicked.connect(self._on_ok)

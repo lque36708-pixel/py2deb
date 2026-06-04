@@ -26,6 +26,7 @@ class ProjectConfig:
     entrypoint: str = ""
     target_base: str = "opt"
     ignore_patterns: list = None
+    terminal: bool = False
     icon: str = ""
     project_dir: str = ""
 
@@ -209,7 +210,7 @@ class BuildWorker(QThread):
             f"Name={cfg.package_name or app_name}\n"
             f"Comment={(cfg.description or cfg.package_name or app_name).split(chr(10))[0]}\n"
             f"Exec=/usr/bin/{cmd_name}\n"
-            "Terminal=false\nType=Application\nCategories=Utility;\n"
+            f"Terminal={'true' if cfg.terminal else 'false'}\nType=Application\nCategories=Utility;\n"
         )
 
         if cfg.icon:
